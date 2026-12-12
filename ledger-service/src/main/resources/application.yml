@@ -1,0 +1,61 @@
+spring:
+  application:
+    name: ledger-service
+  datasource:
+    url: ${LEDGER_DB_URL:jdbc:postgresql://postgres:5432/ledgerdb}
+    username: ${LEDGER_DB_USER:simplepay}
+    password: ${LEDGER_DB_PASSWORD:simplepay}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  data:
+    redis:
+      host: ${SIMPLEPAY_REDIS_HOST:redis}
+      port: ${SIMPLEPAY_REDIS_PORT:6379}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:kafka:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+
+server:
+  port: ${SERVER_PORT:8082}
+
+simplepay:
+  jwt:
+    # The public half of the signing keypair, as PEM. Deliberately no default: a
+    # committed fallback is worse than none, because the service would start,
+    # look healthy, and accept whatever that known key signed.
+    #
+    # Public rather than shared. This service can verify a token and cannot mint
+    # one, so compromising the service that moves money does not compromise
+    # authentication. gen-secrets.sh produces the pair; auth-service holds the
+    # private half.
+    public-key: ${JWT_PUBLIC_KEY}
+  redis:
+    # Only the balance cache uses Redis. There is no idempotency TTL because
+    # idempotency is the UNIQUE index on transactions.idempotency_key, not a
+    # Redis key - the class that implied otherwise has been deleted.
+    balance-cache-ttl-seconds: ${BALANCE_CACHE_TTL_SECONDS:30}
+  outbox:
+    # Set false to stop the relay without removing the outbox writer.
+    enabled: ${OUTBOX_ENABLED:true}
+    poll-ms: ${OUTBOX_POLL_MS:1000}
+    batch-size: ${OUTBOX_BATCH_SIZE:50}
+    # Retries stop here and the row is parked. Unbounded retry is an unbounded
+    # block: the relay claims in id order, so one row the broker will not take
+    # holds every later row behind it. Parked rows are counted by the
+    # simplepay.outbox.parked gauge; releasing one is
+    #   update outbox_events set failed_at = null where id = ?
+    max-attempts: ${OUTBOX_MAX_ATTEMPTS:10}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

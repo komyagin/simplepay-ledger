@@ -1,0 +1,73 @@
+# Дашборд Grafana для SimplePay Ledger.
+# Сайдкар grafana (kube-prometheus-stack) подхватывает ConfigMap с label grafana_dashboard: "1".
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: simplepay-grafana-dashboard
+  namespace: simplepay
+  labels:
+    grafana_dashboard: "1"
+data:
+  simplepay-overview.json: |
+    {
+      "title": "SimplePay Ledger — Overview",
+      "uid": "simplepay-overview",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "30s",
+      "tags": ["simplepay", "fintech"],
+      "timezone": "browser",
+      "time": {"from": "now-6h", "to": "now"},
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Сервисы UP",
+          "gridPos": {"h": 6, "w": 8, "x": 0, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "Prometheus"},
+          "targets": [
+            {"expr": "sum(up{namespace=\"simplepay\"})", "legendFormat": "UP", "refId": "A"}
+          ]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "HTTP запросов/сек по сервисам",
+          "gridPos": {"h": 8, "w": 16, "x": 8, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "Prometheus"},
+          "targets": [
+            {"expr": "sum by (application) (rate(http_server_requests_seconds_count{namespace=\"simplepay\"}[5m]))", "legendFormat": "{{application}}", "refId": "A"}
+          ]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "JVM Heap Used (MB)",
+          "gridPos": {"h": 8, "w": 8, "x": 0, "y": 6},
+          "datasource": {"type": "prometheus", "uid": "Prometheus"},
+          "targets": [
+            {"expr": "sum by (application) (jvm_memory_used_bytes{namespace=\"simplepay\", area=\"heap\"}) / 1024 / 1024", "legendFormat": "{{application}}", "refId": "A"}
+          ]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "HTTP ошибки (4xx/5xx) за 5м",
+          "gridPos": {"h": 8, "w": 8, "x": 8, "y": 8},
+          "datasource": {"type": "prometheus", "uid": "Prometheus"},
+          "targets": [
+            {"expr": "sum by (application, status) (increase(http_server_requests_seconds_count{namespace=\"simplepay\", status=~\"[45]..\"}[5m]))", "legendFormat": "{{application}} {{status}}", "refId": "A"}
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Kafka consumer lag (records)",
+          "gridPos": {"h": 8, "w": 8, "x": 16, "y": 8},
+          "datasource": {"type": "prometheus", "uid": "Prometheus"},
+          "targets": [
+            {"expr": "sum by (group) (kafka_consumer_fetch_manager_records_lag{namespace=\"simplepay\"})", "legendFormat": "{{group}}", "refId": "A"}
+          ]
+        }
+      ]
+    }

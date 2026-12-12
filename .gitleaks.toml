@@ -1,0 +1,14 @@
+# gitleaks configuration.
+#
+# The allowlist is deliberately narrow: it names the placeholder literals in the
+# Secret template, not the file and not a rule. Widening it to a path or a rule
+# would silence real findings that happen to land in the same place.
+
+title = "simplepay-ledger gitleaks config"
+
+[allowlist]
+description = "Intentional placeholders in k8s/secrets.yaml.example"
+regexes = [
+  '''REPLACE_WITH_64_HEX_CHARS''',
+  '''REPLACE_WITH_RANDOM_PASSWORD''',
+]

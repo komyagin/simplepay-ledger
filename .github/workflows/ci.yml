@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  secret-scan:
+    # Runs first and blocks the build: a leaked credential should fail the
+    # pipeline before anything else spends time on it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    needs: secret-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and test
+        run: ./gradlew build --no-daemon
+      - name: Prove the tests actually ran
+        # A green build is not evidence that tests executed. Gradle will happily
+        # report success after a task that found no test classes, and the log
+        # summary does not print counts, so the result files are the only record.
+        # Counting them here turns "the suite is green" into "N tests ran".
+        # Every module is summed: a module whose tests silently stopped being
+        # discovered would otherwise look like a smaller but still-valid suite.
+        run: |
+          total=$(python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          files = glob.glob("*/build/test-results/test/TEST-*.xml")
+          print(sum(int(ET.parse(f).getroot().get("tests")) for f in files))
+          PY
+          )
+          classes=$(ls */build/test-results/test/TEST-*.xml 2>/dev/null | wc -l)
+          echo "detected $total tests across $classes classes"
+          if [ "$total" -lt 40 ]; then
+            echo "expected at least 40 tests; the suite did not run as expected" >&2
+            exit 1
+          fi
+
+  images:
+    # Builds every service image on every run, and publishes them on main.
+    #
+    # Deliberately one job that loops, not a four-way matrix. Each JVM Dockerfile
+    # compiles the Gradle project, so every build wants the same dependencies, and
+    # a matrix puts each job on a different runner with a cold cache - four full
+    # dependency downloads per push, from shared runner IPs, which is the pattern
+    # Maven Central answers with 429 Too Many Requests. One BuildKit daemon means
+    # the first build warms the cache the other three reuse.
+    #
+    # Two other things here are load-bearing:
+    #
+    # The JVM Dockerfiles compile the whole Gradle project, so their build
+    # context is the repository root and only the Dockerfile path differs. Using
+    # the service directory as the context produces a confusing "gradlew: No such
+    # file or directory" several layers into the build.
+    #
+    # The image name is ghcr.io/<owner>/<repository>/<service>, nested under the
+    # repository name. ghcr only links a package to its repository when the path
+    # matches, and the link is what makes the package inherit this repository's
+    # visibility. Pushing to a separate namespace leaves it private, and the REST
+    # endpoint that flips visibility is not available to an OAuth token - the
+    # naming is the mechanism, not a stylistic choice.
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish
+        env:
+          # "push" only on main; a pull request builds to prove the Dockerfiles work.
+          PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -u
+          # "service:dockerfile:context"
+          images=(
+            "auth-service:auth-service/Dockerfile:."
+            "ledger-service:ledger-service/Dockerfile:."
+            "analytics-service:analytics-service/Dockerfile:."
+            "web-ui:web-ui/Dockerfile:web-ui"
+          )
+          failed=()
+          for entry in "${images[@]}"; do
+            svc="${entry%%:*}"
+            rest="${entry#*:}"
+            dockerfile="${rest%%:*}"
+            context="${rest#*:}"
+            echo "::group::$svc"
+            push_flag=""
+            [ "$PUSH" = "true" ] && push_flag="--push"
+            ok=0
+            for attempt in 1 2 3 4; do
+              # The push is inside the retried command: ghcr answers "denied" when
+              # packages are created concurrently, and re-running a cached build to
+              # retry a push costs seconds.
+              if docker buildx build \
+                   --cache-from "type=gha,scope=$svc" \
+                   --cache-to "type=gha,mode=max,scope=$svc" \
+                   $push_flag \
+                   -t "ghcr.io/${GITHUB_REPOSITORY}/${svc}:latest" \
+                   -f "$dockerfile" "$context"; then
+                ok=1; break
+              fi
+              # Backoff measured in minutes, not seconds. A 429 from Maven Central
+              # does not clear in 20 s; three attempts inside two minutes all failed
+              # with it on a run where the identical build succeeded later.
+              echo "$svc: attempt $attempt failed, backing off" >&2
+              sleep $((attempt * 60))
+            done
+            echo "::endgroup::"
+            if [ "$ok" != "1" ]; then
+              echo "giving up on $svc after 4 attempts" >&2
+              # Recorded rather than fatal: one flaky service must not stop the
+              # others from publishing, and a partial publish is easier to
+              # diagnose than a run that stopped before reaching them.
+              failed+=("$svc")
+            else
+              echo "published $svc"
+            fi
+          done
+
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "failed services: ${failed[*]}" >&2
+            exit 1
+          fi

@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics-service
+  namespace: simplepay
+  labels:
+    app: analytics-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: analytics-service
+  template:
+    metadata:
+      labels:
+        app: analytics-service
+    spec:
+      imagePullSecrets:
+        - name: simplepay-registry
+      containers:
+        - name: analytics-service
+          image: ghcr.io/komyagin/simplepay-ledger/analytics-service:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8083
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka.simplepay.svc.cluster.local:9092"
+            - name: CLICKHOUSE_URL
+              value: "http://clickhouse.simplepay.svc.cluster.local:8123"
+            - name: CLICKHOUSE_DB
+              value: "simplepay"
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 50m
+            limits:
+              memory: 512Mi
+              cpu: 400m
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8083
+            # Boot takes ~80s under the 400m CPU limit. Liveness on its own
+            # (30s delay + 3 failures x 15s) kills the container about a second
+            # before it finishes starting, and the pod restarts forever without
+            # ever serving traffic. This holds liveness and readiness off until
+            # the service is actually up, and gives up after 5 minutes.
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8083
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8083
+            initialDelaySeconds: 30
+            periodSeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics-service
+  namespace: simplepay
+  labels:
+    app: analytics-service
+spec:
+  selector:
+    app: analytics-service
+  ports:
+    - name: http
+      port: 8083
+      targetPort: 8083
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: analytics-service
+  namespace: simplepay
+  labels:
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app: analytics-service
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 15s

@@ -1,0 +1,20 @@
+.gradle/
+build/
+**/build/
+.idea/
+*.iml
+out/
+
+# web-ui
+web-ui/node_modules/
+web-ui/dist/
+web-ui/tsconfig.tsbuildinfo
+
+# e2e
+e2e/node_modules/
+e2e/report/
+e2e/test-results/
+
+# Local-only secrets and ArgoCD-generated artifacts. Never commit these.
+k8s/secrets.yaml
+k8s/.argocd-source-*.yaml

@@ -1,0 +1,39 @@
+spring:
+  application:
+    name: auth-service
+  datasource:
+    url: ${AUTH_DB_URL:jdbc:postgresql://postgres:5432/authdb}
+    username: ${AUTH_DB_USER:simplepay}
+    password: ${AUTH_DB_PASSWORD:simplepay}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+
+server:
+  port: ${SERVER_PORT:8081}
+
+simplepay:
+  jwt:
+    # В k8s приходит из Secret simplepay-secrets.
+    # Значения по умолчанию здесь намеренно нет: захардкоженный «дефолтный»
+    # ключ хуже, чем его отсутствие — сервис стартует, выглядит здоровым и
+    # выдаёт токены, которые подделает любой, кто прочитал репозиторий.
+    # Без дефолта процесс не поднимается и честно говорит, какой переменной нет.
+    #
+    # Закрытая половина пары RSA: подписывает только auth-service.
+    # Открытую половину (${JWT_PUBLIC_KEY}) проверяет ledger-service — и только
+    # она, поэтому компрометация сервиса, который двигает деньги, не даёт
+    # возможности выпускать токены.
+    private-key: ${JWT_PRIVATE_KEY}
+    ttl-minutes: ${JWT_TTL_MINUTES:60}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

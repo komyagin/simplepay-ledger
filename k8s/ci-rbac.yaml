@@ -1,0 +1,41 @@
+# RBAC for the GitLab CI deployer.
+#
+# This Role existed only in the cluster for a long time, which hid a real bug:
+# it granted get/list/patch on deployments but not watch, so
+# `kubectl rollout restart` succeeded while `kubectl rollout status` failed with
+# "cannot watch resource deployments" and the deploy job always timed out.
+# Keeping it here means the verb set is reviewed with the rest of the manifests.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitlab-ci-deployer
+  namespace: simplepay
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rollout-manager
+  namespace: simplepay
+rules:
+  # `watch` is not optional here: `kubectl rollout status` is a watch loop, and
+  # without this verb the restart succeeds but the job never observes completion.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "patch", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/rollback"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitlab-ci-deployer-rollout
+  namespace: simplepay
+subjects:
+  - kind: ServiceAccount
+    name: gitlab-ci-deployer
+    namespace: simplepay
+roleRef:
+  kind: Role
+  name: rollout-manager
+  apiGroup: rbac.authorization.k8s.io

@@ -1,0 +1,110 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-service
+  namespace: simplepay
+  labels:
+    app: ledger-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ledger-service
+  template:
+    metadata:
+      labels:
+        app: ledger-service
+    spec:
+      imagePullSecrets:
+        - name: simplepay-registry
+      containers:
+        - name: ledger-service
+          image: ghcr.io/komyagin/simplepay-ledger/ledger-service:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8082
+          env:
+            - name: LEDGER_DB_URL
+              value: "jdbc:postgresql://postgres.simplepay.svc.cluster.local:5432/ledgerdb"
+            - name: LEDGER_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: simplepay-secrets
+                  key: postgres-user
+            - name: LEDGER_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: simplepay-secrets
+                  key: postgres-password
+            - name: JWT_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: simplepay-secrets
+                  key: jwt-public-key
+            - name: SIMPLEPAY_REDIS_HOST
+              value: "redis.simplepay.svc.cluster.local"
+            - name: SIMPLEPAY_REDIS_PORT
+              value: "6379"
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "kafka.simplepay.svc.cluster.local:9092"
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 50m
+            limits:
+              memory: 512Mi
+              cpu: 400m
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8082
+            # Boot takes ~80s under the 400m CPU limit. Liveness on its own
+            # (30s delay + 3 failures x 15s) kills the container about a second
+            # before it finishes starting, and the pod restarts forever without
+            # ever serving traffic. This holds liveness and readiness off until
+            # the service is actually up, and gives up after 5 minutes.
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8082
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8082
+            initialDelaySeconds: 30
+            periodSeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger-service
+  namespace: simplepay
+  labels:
+    app: ledger-service
+spec:
+  selector:
+    app: ledger-service
+  ports:
+    - name: http
+      port: 8082
+      targetPort: 8082
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ledger-service
+  namespace: simplepay
+  labels:
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app: ledger-service
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 15s

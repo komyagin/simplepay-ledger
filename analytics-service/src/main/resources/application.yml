@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: analytics-service
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:kafka:9092}
+    consumer:
+      group-id: analytics-service
+
+server:
+  port: ${SERVER_PORT:8083}
+
+simplepay:
+  clickhouse:
+    url: ${CLICKHOUSE_URL:http://clickhouse:8123}
+    database: ${CLICKHOUSE_DB:simplepay}
+    user: ${CLICKHOUSE_USER:default}
+    password: ${CLICKHOUSE_PASSWORD:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

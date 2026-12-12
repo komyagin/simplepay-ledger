@@ -1,0 +1,161 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-initdb
+  namespace: simplepay
+data:
+  01-create-tables.sql: |
+    CREATE TABLE IF NOT EXISTS simplepay.transactions (
+        transaction_id  UUID,
+        from_account_id UUID,
+        to_account_id   UUID,
+        amount          Decimal(19, 2),
+        currency        LowCardinality(String),
+        status          LowCardinality(String),
+        created_at      DateTime64(3, 'UTC')
+    ) ENGINE = ReplacingMergeTree(created_at)
+    PARTITION BY toYYYYMM(created_at)
+    -- transaction_id is the sort key so that a redelivered event collapses into
+    -- the row it duplicates. MergeTree here would double-count every duplicate,
+    -- and the outbox makes redelivery a normal event rather than an accident.
+    -- created_at is stable because it comes from the event, not from insert time,
+    -- so a duplicate always lands in the same partition and can be collapsed.
+    ORDER BY transaction_id;
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: clickhouse-data
+  namespace: simplepay
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse
+  namespace: simplepay
+  labels:
+    app: clickhouse
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: clickhouse
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+    spec:
+      # The 25.8 image enables every system log table by default, and
+      # metric_log collects once a second. On this box (2 vCPU shared node,
+      # 1536Mi limit) that is not a diagnostics feature, it is a second
+      # workload: trace_log reached 105M rows and metric_log 59 parts on the
+      # PVC, RSS pinned itself at ClickHouse's own limit (90% of the container),
+      # and the merge of metric_log's November partition began failing
+      # MEMORY_LIMIT_EXCEEDED and retrying forever - burning CPU and timing out
+      # every analytics query. Truncating the tables stopped the loop; this
+      # keeps it stopped.
+      #
+      # Disabling has to happen by deleting the sections from config.xml. There
+      # is no `enabled: false` key in 25.8 - the server creates a log whenever
+      # its section exists, and a config.d file can add keys but not remove a
+      # section. (An override with <enabled>false</enabled> merges cleanly,
+      # is logged as merged, and does nothing - verified the hard way.)
+      # query_log, part_log and error_log stay on: they are small, and they are
+      # what you reach for first when this service misbehaves.
+      #
+      # The initContainer must use the same image as the container below: it
+      # copies config.xml out of its own image, and a config.xml from a
+      # different version would be the wrong file to edit. Keep the two image
+      # lines together when bumping.
+      initContainers:
+        - name: disable-system-logs
+          image: clickhouse/clickhouse-server:25.8
+          command: ["sh", "-c"]
+          args:
+            - |
+              cp /etc/clickhouse-server/config.xml /work/config.xml
+              for s in trace_log metric_log asynchronous_metric_log text_log processors_profile_log query_metric_log; do
+                  sed -i "/<$s>/,/<\/$s>/d" /work/config.xml
+                  # Fail closed: if a future image moves or renames a section,
+                  # the deletion silently doing nothing is exactly the failure
+                  # mode that caused the incident.
+                  if grep -q "<$s>" /work/config.xml; then
+                      echo "config.xml still contains <$s>; the deletion pattern no longer matches" >&2
+                      exit 1
+                  fi
+              done
+          volumeMounts:
+            - name: config-xml
+              mountPath: /work
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:25.8
+          ports:
+            - containerPort: 8123
+              name: http
+            - containerPort: 9000
+              name: native
+          env:
+            - name: CLICKHOUSE_DB
+              value: "simplepay"
+            - name: CLICKHOUSE_USER
+              value: "default"
+            - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
+              value: "1"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/clickhouse
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d
+            - name: config-xml
+              mountPath: /etc/clickhouse-server/config.xml
+              subPath: config.xml
+          resources:
+            requests:
+              memory: 768Mi
+              cpu: 500m
+            limits:
+              memory: 1536Mi
+              cpu: 1500m
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            # /ping can take several seconds while ClickHouse is loading parts
+            # or merging; the 1s default made the pod stay NotReady for days.
+            timeoutSeconds: 5
+            failureThreshold: 6
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: clickhouse-data
+        - name: initdb
+          configMap:
+            name: clickhouse-initdb
+        - name: config-xml
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  namespace: simplepay
+spec:
+  selector:
+    app: clickhouse
+  ports:
+    - name: http
+      port: 8123
+      targetPort: 8123
+    - name: native
+      port: 9000
+      targetPort: 9000

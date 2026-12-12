@@ -1,0 +1,29 @@
+# ArgoCD Application для SimplePay Ledger.
+# Применяется один раз вручную: kubectl apply -f argocd/application.yaml
+# Дальше ArgoCD сам следит за веткой main и синхронизирует k8s/.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: simplepay-ledger
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/komyagin/simplepay-ledger.git
+    targetRevision: main
+    path: k8s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: simplepay
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+  # Secrets are applied out-of-band and are not stored in git; see
+  # k8s/secrets.yaml.example. Anything that is not in git but is in the cluster is
+  # a prune candidate, so the Secret has to be kept outside ArgoCD's tracking -
+  # which is a deliberate exemption from GitOps, not a configuration oversight.
+  # Prefer External Secrets / Sealed Secrets / Vault, where the Secret is
+  # reconciled like every other resource instead of being excused from it.
